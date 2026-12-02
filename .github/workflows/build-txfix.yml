@@ -1,0 +1,104 @@
+name: Build PonWrt HG5585F CT (EPON TX fix)
+
+# 用途：回退 airoha-xpon 驱动到 2789b970（不含 e81133b4 的 arm_tx 改动），
+#       重新编译出可正常注册的固件。
+# 用法：把本文件放到 fork 后的 ponwrt 仓库 .github/workflows/ 目录，
+#       在 Actions 页面手动触发（workflow_dispatch），编译完成后从 Artifacts 下载。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build an7581 (TX fix)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-txfix-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
+          restore-keys: ponwrt-dl-txfix-
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      # ===== 核心修复：把 PON 驱动回退到问题引入前的 2789b970 =====
+      - name: Revert PON driver to 2789b970 (pre-arm_tx)
+        run: |
+          set -e
+          cd feeds/pon_drivers
+          echo "--- before ---"
+          git log -1 --oneline
+          # feeds 用 --depth 1 浅克隆，需先补全历史才能 checkout 旧 commit
+          git fetch --unshallow 2>/dev/null || git fetch --deepen=100 origin
+          git checkout 2789b970a6bf
+          echo "--- after ---"
+          git log -1 --oneline
+          # 验证：问题函数 arm_tx 必须不存在
+          if grep -q "airoha_xpon_epon_arm_tx" airoha-xpon/src/airoha-xpon-epon.c; then
+            echo "ERROR: arm_tx still present, revert failed!"; exit 1
+          fi
+          if ! grep -q "ret = airoha_pon_frontend_set_tx_enable(xpon->frontend, true);" airoha-xpon/src/airoha-xpon-epon.c; then
+            echo "ERROR: expected set_tx_enable call not found!"; exit 1
+          fi
+          echo "OK: driver reverted to pre-arm_tx state (r69)"
+
+      - name: Configure an7581
+        run: |
+          ./scripts/kconfig.pl + \
+            configs/an7581.config \
+            configs/release.config > .config
+          make defconfig
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build firmware
+        run: make -j"$(nproc)"
+
+      - name: Collect firmware
+        run: |
+          mkdir -p release
+          cp bin/targets/airoha/an7581/*fiberhome_hg5585f-ct*squashfs-sysupgrade*.itb release/ 2>/dev/null || \
+          cp bin/targets/airoha/an7581/*squashfs-sysupgrade*.itb release/
+          ls -lh release/
+          sha256sum release/* > release/sha256sums
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-hg5585f-ct-txfix
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
