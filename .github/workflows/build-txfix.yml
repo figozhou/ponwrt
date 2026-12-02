@@ -79,17 +79,20 @@ jobs:
           ./scripts/kconfig.pl + \
             configs/an7581.config \
             configs/release.config > .config
-          # 关键：官方 11-16 成功构建时先编了 package/libs/libffi（提供 ffi.h），
-          # python3 的 _ctypes 才能编译通过。必须显式启用 libffi，否则 ffi.h 缺失。
-          ./scripts/config --file .config --enable PACKAGE_libffi
           make defconfig
+          # 官方 11-16 成功构建里 python3 也会编译，但 libffi 严格先编（提供 ffi.h），
+          # 因此 _ctypes 能编过。我们的 fork 中 libffi 未被依赖链拉入，需显式启用。
+          # 注意：本仓库 scripts/config 是 Kconfig 源码目录，不是可执行脚本，
+          # 不能用 ./scripts/config --enable；必须在 defconfig 之后直接改 .config。
+          if grep -q '^# CONFIG_PACKAGE_libffi is not set' .config; then
+            sed -i 's/^# CONFIG_PACKAGE_libffi is not set/CONFIG_PACKAGE_libffi=y/' .config
+          elif ! grep -q '^CONFIG_PACKAGE_libffi=y' .config; then
+            echo 'CONFIG_PACKAGE_libffi=y' >> .config
+          fi
           echo "--- libffi / python3 final state ---"
           grep -E "^(CONFIG_PACKAGE_libffi|CONFIG_PACKAGE_python3|# CONFIG_PACKAGE_libffi|# CONFIG_PACKAGE_python3)" .config || true
-          if grep -q "^CONFIG_PACKAGE_libffi=y" .config; then
-            echo "OK: libffi enabled (ffi.h will be available)"
-          else
-            echo "ERROR: libffi NOT enabled, build will fail"; exit 1
-          fi
+          grep -q "^CONFIG_PACKAGE_libffi=y" .config || { echo "ERROR: libffi NOT enabled, build will fail"; exit 1; }
+          echo "OK: libffi enabled (ffi.h will be available before python3)"
 
       - name: Download sources
         run: make download -j"$(nproc)"
