@@ -80,12 +80,38 @@ jobs:
             configs/an7581.config \
             configs/release.config > .config
           make defconfig
+          # 固件不需要 python3（官方 11-16 固件 396 包中 0 个 python），
+          # 且新版 runner 镜像下 python3 target 编译失败 → 明确剔除
+          ./scripts/config --file .config --disable PACKAGE_python3 \
+            --disable PACKAGE_python3-light --disable PACKAGE_libpython3 || true
+          make defconfig
+          echo "--- python3 final state ---"
+          if grep -q "^CONFIG_PACKAGE_python3=y" .config; then
+            echo "WARNING: python3 re-enabled by dependency chain"
+          else
+            echo "OK: python3 disabled"
+          fi
 
       - name: Download sources
         run: make download -j"$(nproc)"
 
       - name: Build firmware
         run: make -j"$(nproc)"
+
+      - name: Diagnose failure (V=s log)
+        if: failure()
+        run: |
+          grep -E "^CONFIG_PACKAGE_python3|^# CONFIG_PACKAGE_python3" .config || true
+          make package/feeds/packages/python3/{clean,compile} -j1 V=s > python3_diag.log 2>&1 || true
+          tail -120 python3_diag.log
+
+      - name: Upload diagnostic log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python3-diag
+          path: python3_diag.log
+          if-no-files-found: ignore
 
       - name: Collect firmware
         run: |
